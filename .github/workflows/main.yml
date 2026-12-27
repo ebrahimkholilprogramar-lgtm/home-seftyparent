@@ -1,0 +1,103 @@
+name: Build HomeSafety Parent
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-parent-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Parent Debug APK
+        id: build_parent
+        run: |
+          HAS_GRADLE=0
+          for f in build.gradle build.gradle.kts app/build.gradle app/build.gradle.kts ParentMobile/build.gradle ParentMobile/build.gradle.kts ParentMobile/app/build.gradle ParentMobile/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              HAS_GRADLE=1
+              break
+            fi
+          done
+
+          if [ "$HAS_GRADLE" -eq 0 ]; then
+            echo "No Android Gradle project found in home-seftyparent, skipping APK build."
+            exit 0
+          fi
+
+          TARGET_DIR="."
+          if [ -d "ParentMobile" ] && { [ -f "ParentMobile/build.gradle" ] || [ -f "ParentMobile/build.gradle.kts" ] || [ -f "ParentMobile/app/build.gradle" ] || [ -f "ParentMobile/app/build.gradle.kts" ]; }; then
+            TARGET_DIR="ParentMobile"
+          fi
+
+          cd "$TARGET_DIR"
+
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_DIR" ] && [ ! -f "local.properties" ]; then
+            echo "sdk.dir=$SDK_DIR" > local.properties
+          fi
+
+          if [ ! -f "gradle.properties" ]; then
+            printf "android.useAndroidX=true\nandroid.enableJetifier=true\n" > gradle.properties
+          else
+            grep -q "android.useAndroidX=" gradle.properties || echo "android.useAndroidX=true" >> gradle.properties
+            grep -q "android.enableJetifier=" gradle.properties || echo "android.enableJetifier=true" >> gradle.properties
+          fi
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Upload Parent APK
+        if: success() && steps.build_parent.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Parent-Debug-APK
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            ParentMobile/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
+
+  check-parent-python:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Check Python files
+        run: |
+          if [ -f "requirements.txt" ] && [ -s "requirements.txt" ]; then
+            pip install -r requirements.txt
+          fi
+          FILES=$(find . -maxdepth 3 -name "*.py" ! -path "./.git/*")
+          if [ -z "$FILES" ]; then
+            echo "No Python files found, skipping."
+            exit 0
+          fi
+          python -m py_compile $FILES
